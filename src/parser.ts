@@ -16,10 +16,7 @@ function isKnownZero(out: Instruction[]): boolean {
   if (out.length === 0) return true;
   const prev = out[out.length - 1]!;
   return (
-    prev.op === Op.Clear ||
-    prev.op === Op.JmpB ||
-    prev.op === Op.ScanR ||
-    prev.op === Op.ScanL
+    prev.op === Op.Clear || prev.op === Op.JmpB || prev.op === Op.ScanR || prev.op === Op.ScanL
   );
 }
 
@@ -108,7 +105,11 @@ export class Parser {
         const closer = input[j];
         if (!closer || closer.op !== Op.JmpB) throw new Error("Invalid jump structure");
 
-        if (isKnownZero(out) || this.tryScan(input, out, i, j) || this.tryMulLoop(input, out, i, j)) {
+        if (
+          isKnownZero(out) ||
+          this.tryScan(input, out, i, j) ||
+          this.tryMulLoop(input, out, i, j)
+        ) {
           i = j;
           continue;
         }

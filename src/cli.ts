@@ -491,13 +491,7 @@ export function main(argv: string[] = process.argv.slice(2)): void {
 
     if (parsed.stats) {
       const elapsedMs = performance.now() - startTime;
-      printStats(
-        program.length,
-        interpreter.steps,
-        interpreter.cellsUsed,
-        elapsedMs,
-        noColor,
-      );
+      printStats(program.length, interpreter.steps, interpreter.cellsUsed, elapsedMs, noColor);
     }
   } catch (error) {
     if (isBrokenPipe(error)) {

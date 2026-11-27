@@ -90,9 +90,7 @@ function compileJit(program: Program): JitRunner | null {
         break;
       }
       case Op.ScanL: {
-        body.push(
-          "steps += 1; while (mem[ptr] !== 0) { if (ptr === 0) leftErr(); ptr -= 1; }",
-        );
+        body.push("steps += 1; while (mem[ptr] !== 0) { if (ptr === 0) leftErr(); ptr -= 1; }");
         break;
       }
       case Op.Out: {
@@ -107,9 +105,7 @@ function compileJit(program: Program): JitRunner | null {
       case Op.In: {
         const count = arg >>> 0;
         if (count === 1) {
-          body.push(
-            "steps += 1; mem[ptr] = inputIndex < input.length ? input[inputIndex++] : 0;",
-          );
+          body.push("steps += 1; mem[ptr] = inputIndex < input.length ? input[inputIndex++] : 0;");
         } else {
           body.push(
             `steps += 1; for (let k = 0; k < ${count}; k++) mem[ptr] = inputIndex < input.length ? input[inputIndex++] : 0;`,
