@@ -10,11 +10,149 @@ export interface RuntimeOptions {
   maxTapeSize?: number;
   input?: Uint8Array | string;
   maxSteps?: number;
+  jit?: boolean;
   onOutputByte?: (byte: number) => void;
   onOutputBurst?: (byte: number, count: number) => void;
 }
 
+interface JitState {
+  mem: Uint8Array;
+  ptr: number;
+  maxPtr: number;
+  inputIndex: number;
+  steps: number;
+}
+
+type JitRunner = (
+  state: JitState,
+  input: Uint8Array,
+  grow: (index: number) => Uint8Array,
+  emit: (byte: number) => void,
+  outBurst: (byte: number, count: number) => void,
+) => void;
+
 const textEncoder = new TextEncoder();
+const jitCache = new WeakMap<Program, JitRunner | null>();
+
+function compileJit(program: Program): JitRunner | null {
+  const cached = jitCache.get(program);
+  if (cached !== undefined) return cached;
+
+  const { op, a, b, length } = program;
+  const body: string[] = [
+    "let { mem, ptr, maxPtr, inputIndex, steps } = state;",
+    "const leftErr = () => { throw new Error('Pointer moved left of tape'); };",
+    "try {",
+  ];
+
+  for (let i = 0; i < length; i++) {
+    const code = op[i] as Op;
+    const arg = a[i] | 0;
+
+    switch (code) {
+      case Op.Move: {
+        if (arg > 0) {
+          body.push(
+            `steps += 1; ptr += ${arg}; if (ptr > maxPtr) { if (ptr >= mem.length) mem = grow(ptr); maxPtr = ptr; }`,
+          );
+        } else {
+          body.push(`steps += 1; ptr += ${arg}; if (ptr < 0) leftErr();`);
+        }
+        break;
+      }
+      case Op.Add: {
+        body.push(`steps += 1; mem[ptr] = (mem[ptr] + ${arg}) & 255;`);
+        break;
+      }
+      case Op.Clear: {
+        body.push("steps += 1; mem[ptr] = 0;");
+        break;
+      }
+      case Op.Set: {
+        body.push(`steps += 1; mem[ptr] = ${arg & BYTE_MASK};`);
+        break;
+      }
+      case Op.MulAdd: {
+        const factor = b[i] | 0;
+        const check =
+          arg < 0
+            ? "if (d < 0) leftErr();"
+            : "if (d > maxPtr) { if (d >= mem.length) mem = grow(d); maxPtr = d; }";
+        body.push(
+          `steps += 1; { const v = mem[ptr]; if (v !== 0) { const d = ptr + ${arg}; ${check} mem[d] = (mem[d] + v * ${factor}) & 255; } }`,
+        );
+        break;
+      }
+      case Op.ScanR: {
+        body.push(
+          "steps += 1; while (mem[ptr] !== 0) { ptr += 1; if (ptr > maxPtr) { if (ptr >= mem.length) mem = grow(ptr); maxPtr = ptr; } }",
+        );
+        break;
+      }
+      case Op.ScanL: {
+        body.push(
+          "steps += 1; while (mem[ptr] !== 0) { if (ptr === 0) leftErr(); ptr -= 1; }",
+        );
+        break;
+      }
+      case Op.Out: {
+        const count = arg >>> 0;
+        if (count === 1) {
+          body.push("steps += 1; emit(mem[ptr]);");
+        } else {
+          body.push(`steps += 1; outBurst(mem[ptr], ${count});`);
+        }
+        break;
+      }
+      case Op.In: {
+        const count = arg >>> 0;
+        if (count === 1) {
+          body.push(
+            "steps += 1; mem[ptr] = inputIndex < input.length ? input[inputIndex++] : 0;",
+          );
+        } else {
+          body.push(
+            `steps += 1; for (let k = 0; k < ${count}; k++) mem[ptr] = inputIndex < input.length ? input[inputIndex++] : 0;`,
+          );
+        }
+        break;
+      }
+      case Op.JmpF: {
+        body.push("steps += 1; if (mem[ptr] !== 0) { do {");
+        break;
+      }
+      case Op.JmpB: {
+        body.push("steps += 1; } while (mem[ptr] !== 0); } else { steps += 1; }");
+        break;
+      }
+      default: {
+        jitCache.set(program, null);
+        return null;
+      }
+    }
+  }
+
+  body.push(
+    "} finally { state.mem = mem; state.ptr = ptr; state.maxPtr = maxPtr; state.inputIndex = inputIndex; state.steps = steps; }",
+  );
+
+  try {
+    const fn = new Function(
+      "state",
+      "input",
+      "grow",
+      "emit",
+      "outBurst",
+      body.join("\n"),
+    ) as JitRunner;
+    jitCache.set(program, fn);
+    return fn;
+  } catch {
+    // Fallback to interpreter loop if CSP blocks new Function or loop nesting exceeds JS parser limit
+    jitCache.set(program, null);
+    return null;
+  }
+}
 
 export class Interpreter {
   private memory: Uint8Array;
@@ -27,6 +165,7 @@ export class Interpreter {
   private readonly grow: boolean;
   private readonly maxTapeSize: number | undefined;
   private readonly maxSteps: number | undefined;
+  private readonly jit: boolean;
   private readonly onOutputByte: ((byte: number) => void) | undefined;
   private readonly onOutputBurst: ((byte: number, count: number) => void) | undefined;
 
@@ -39,6 +178,7 @@ export class Interpreter {
     this.grow = opts.grow ?? true;
     this.maxTapeSize = opts.maxTapeSize;
     this.maxSteps = opts.maxSteps;
+    this.jit = opts.jit ?? true;
     this.onOutputByte = opts.onOutputByte;
     this.onOutputBurst = opts.onOutputBurst;
 
@@ -101,9 +241,15 @@ export class Interpreter {
       collected[collectedLen++] = byte & BYTE_MASK;
     };
 
-    const ensureCapacity = (index: number): void => {
-      if (index > maxPtr) maxPtr = index;
-      if (index < mem.length) return;
+    const emitBurst = (val: number, count: number): void => {
+      if (onBurst && count > BURST_THRESHOLD) {
+        onBurst(val & BYTE_MASK, count);
+      } else {
+        for (let k = 0; k < count; k++) emit(val);
+      }
+    };
+
+    const growTape = (index: number): Uint8Array => {
       if (!grow) throw new Error(`Tape overflow at cell ${index}`);
       let newLen = mem.length;
       while (newLen <= index) newLen *= 2;
@@ -119,7 +265,31 @@ export class Interpreter {
       next.set(mem);
       mem = next;
       this.memory = mem;
+      return mem;
     };
+
+    const ensureCapacity = (index: number): void => {
+      if (index >= mem.length) growTape(index);
+      if (index > maxPtr) maxPtr = index;
+    };
+
+    if (this.jit && maxSteps === undefined && ip === 0) {
+      const jitFn = compileJit(this.program);
+      if (jitFn !== null) {
+        const state: JitState = { mem, ptr, maxPtr, inputIndex, steps };
+        try {
+          jitFn(state, input, growTape, emit, emitBurst);
+          this.ip = progLen;
+        } finally {
+          this.memory = state.mem;
+          this.ptr = state.ptr;
+          this.maxPtr = state.maxPtr;
+          this.inputIndex = state.inputIndex;
+          this.totalSteps = state.steps;
+        }
+        return collected.subarray(0, collectedLen);
+      }
+    }
 
     try {
       while (ip < progLen) {
@@ -184,13 +354,7 @@ export class Interpreter {
             break;
           }
           case Op.Out: {
-            const count = arg >>> 0;
-            const val = mem[ptr]!;
-            if (onBurst && count > BURST_THRESHOLD) {
-              onBurst(val, count);
-            } else {
-              for (let k = 0; k < count; k++) emit(val);
-            }
+            emitBurst(mem[ptr]!, arg >>> 0);
             ip += 1;
             break;
           }

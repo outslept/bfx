@@ -19,6 +19,7 @@ const KNOWN_OPTIONS = [
   "--max-tape-size",
   "--no-color",
   "--no-grow",
+  "--no-jit",
   "--stats",
   "--tape-size",
   "--version",
@@ -39,6 +40,7 @@ interface CliOptions {
   disasm: boolean;
   stats: boolean;
   noGrow: boolean;
+  noJit: boolean;
   evalCode: string | undefined;
   inputText: string | undefined;
   maxSteps: number | undefined;
@@ -110,6 +112,7 @@ ${heading("Options:")}
   ${bold("-i, --input")} <text>       Provide input bytes for ',' instructions
   ${bold("--disasm")}                 Print optimized bytecode and exit
   ${bold("--stats")}                  Print execution metrics to stderr on completion
+  ${bold("--no-jit")}                 Disable JS JIT compilation and use bytecode VM
   ${bold("--max-steps")} <n>          Abort execution after <n> VM instructions
   ${bold("--tape-size")} <n>          Initial tape size in cells (default: 65536)
   ${bold("--max-tape-size")} <n>      Hard upper limit on tape size in cells
@@ -202,6 +205,7 @@ function parseCliArgs(args: string[]): CliOptions {
       "max-tape-size": { type: "string" },
       "no-color": { type: "boolean" },
       "no-grow": { type: "boolean" },
+      "no-jit": { type: "boolean" },
       stats: { type: "boolean" },
       "tape-size": { type: "string" },
       version: { type: "boolean", short: "v" },
@@ -217,6 +221,7 @@ function parseCliArgs(args: string[]): CliOptions {
   let disasm = false;
   let stats = false;
   let noGrow = false;
+  let noJit = false;
   let evalCode: string | undefined;
   let inputText: string | undefined;
   let maxStepsRaw: string | undefined;
@@ -250,6 +255,7 @@ function parseCliArgs(args: string[]): CliOptions {
     else if (token.name === "version" && token.rawName !== "--no-version") version = true;
     else if (token.name === "no-color" && token.rawName === "--no-color") noColor = true;
     else if (token.name === "no-grow" && token.rawName === "--no-grow") noGrow = true;
+    else if (token.name === "no-jit" && token.rawName === "--no-jit") noJit = true;
     else if (token.name === "disasm" && token.rawName === "--disasm") disasm = true;
     else if (token.name === "stats" && token.rawName === "--stats") stats = true;
     else unknownOption ??= token.rawName;
@@ -262,6 +268,7 @@ function parseCliArgs(args: string[]): CliOptions {
     disasm,
     stats,
     noGrow,
+    noJit,
     evalCode,
     inputText,
     maxSteps: undefined,
@@ -465,6 +472,7 @@ export function main(argv: string[] = process.argv.slice(2)): void {
 
     const runtimeOptions: RuntimeOptions = {
       grow: !parsed.noGrow,
+      jit: !parsed.noJit,
       input: resolveProgramInput(parsed, program),
       maxSteps: parsed.maxSteps,
       maxTapeSize: parsed.maxTapeSize,
