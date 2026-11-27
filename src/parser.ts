@@ -182,30 +182,24 @@ export class Parser {
   }
 
   private tryMulLoop(input: Instruction[], out: Instruction[], i: number, j: number): boolean {
-    if (j - i - 1 < 1) return false;
-
-    const first = input[i + 1]!;
-    if (first.op !== Op.Add || Math.abs(first.a) !== 1) return false;
-
     let ptr = 0;
     const factors = new Map<number, number>();
-
-    for (let k = i + 2; k < j; k++) {
+    for (let k = i + 1; k < j; k++) {
       const ins = input[k]!;
       if (ins.op === Op.Move) {
         ptr += ins.a;
       } else if (ins.op === Op.Add) {
-        if (ptr === 0) return false;
         factors.set(ptr, (factors.get(ptr) ?? 0) + ins.a);
       } else {
         return false;
       }
     }
-
-    if (ptr !== 0) return false;
-
+    const step = wrapSignedByte(factors.get(0) ?? 0);
+    if (ptr !== 0 || (step !== -1 && step !== 1)) return false;
+    factors.delete(0);
     for (const [offset, factor] of factors) {
-      out.push({ op: Op.MulAdd, a: offset, b: factor });
+      const f = wrapSignedByte(factor * -step);
+      if (f !== 0) out.push({ op: Op.MulAdd, a: offset, b: f });
     }
     this.pushMerged(out, { op: Op.Clear, a: 0, b: 0 });
     return true;
@@ -226,4 +220,20 @@ export class Parser {
 
     return { op, a, b, length: n };
   }
+}
+
+export function disassemble({ op, a, b, length }: Program): string {
+  const lines: string[] = [];
+  for (let i = 0; i < length; i++) {
+    const code = op[i] as Op;
+    const name = Op[code] ?? `Op(${code})`;
+    if (code === Op.Clear || code === Op.ScanR || code === Op.ScanL) {
+      lines.push(`${i}: ${name}`);
+    } else if (code === Op.MulAdd) {
+      lines.push(`${i}: ${name} ${a[i]} ${b[i]}`);
+    } else {
+      lines.push(`${i}: ${name} ${a[i]}`);
+    }
+  }
+  return lines.join("\n");
 }
