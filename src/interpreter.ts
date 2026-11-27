@@ -1,6 +1,7 @@
-import { Op, type Program } from "./types.ts";
+import type { Program } from "./types.ts";
+import { Op } from "./types.ts";
 
-const DEFAULT_TAPE_SIZE = 65536;
+const DEFAULT_TAPE_SIZE = 65_536;
 const BURST_THRESHOLD = 8;
 const BYTE_MASK = 0xff;
 
@@ -36,17 +37,19 @@ const jitCache = new WeakMap<Program, JitRunner | null>();
 
 function compileJit(program: Program): JitRunner | null {
   const cached = jitCache.get(program);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    return cached;
+  }
 
   const { op, a, b, length } = program;
-  const body: string[] = [
+  const body: Array<string> = [
     "let { mem, ptr, maxPtr, inputIndex, steps } = state;",
     "const leftErr = () => { throw new Error('Pointer moved left of tape'); };",
     "try {",
   ];
 
   for (let i = 0; i < length; i++) {
-    const code = op[i] as Op;
+    const code = op[i];
     const arg = a[i] | 0;
 
     switch (code) {
@@ -133,18 +136,13 @@ function compileJit(program: Program): JitRunner | null {
   );
 
   try {
-    const fn = new Function(
-      "state",
-      "input",
-      "grow",
-      "emit",
-      "outBurst",
-      body.join("\n"),
-    ) as JitRunner;
+    const rawFn = new Function("state", "input", "grow", "emit", "outBurst", body.join("\n"));
+    const fn: JitRunner = (state, input, grow, emit, outBurst) => {
+      rawFn.call(undefined, state, input, grow, emit, outBurst);
+    };
     jitCache.set(program, fn);
     return fn;
   } catch {
-    // Fallback to interpreter loop if CSP blocks new Function or loop nesting exceeds JS parser limit
     jitCache.set(program, null);
     return null;
   }
@@ -178,10 +176,10 @@ export class Interpreter {
     this.onOutputByte = opts.onOutputByte;
     this.onOutputBurst = opts.onOutputBurst;
 
-    if (opts.input instanceof Uint8Array) {
-      this.input = opts.input;
-    } else if (typeof opts.input === "string") {
+    if (typeof opts.input === "string") {
       this.input = textEncoder.encode(opts.input);
+    } else if (opts.input !== undefined) {
+      this.input = opts.input;
     } else {
       this.input = new Uint8Array(0);
     }
@@ -241,14 +239,20 @@ export class Interpreter {
       if (onBurst && count > BURST_THRESHOLD) {
         onBurst(val & BYTE_MASK, count);
       } else {
-        for (let k = 0; k < count; k++) emit(val);
+        for (let k = 0; k < count; k++) {
+          emit(val);
+        }
       }
     };
 
     const growTape = (index: number): Uint8Array => {
-      if (!grow) throw new Error(`Tape overflow at cell ${index}`);
+      if (!grow) {
+        throw new Error(`Tape overflow at cell ${index}`);
+      }
       let newLen = mem.length;
-      while (newLen <= index) newLen *= 2;
+      while (newLen <= index) {
+        newLen *= 2;
+      }
       if (maxTapeSize !== undefined) {
         if (index >= maxTapeSize) {
           throw new Error(`Tape size exceeded hard cap: ${maxTapeSize}`);
@@ -265,8 +269,12 @@ export class Interpreter {
     };
 
     const ensureCapacity = (index: number): void => {
-      if (index >= mem.length) growTape(index);
-      if (index > maxPtr) maxPtr = index;
+      if (index >= mem.length) {
+        growTape(index);
+      }
+      if (index > maxPtr) {
+        maxPtr = index;
+      }
     };
 
     if (this.jit && maxSteps === undefined && ip === 0) {
@@ -294,20 +302,22 @@ export class Interpreter {
         }
         steps += 1;
 
-        const code = op[ip] as Op;
+        const code = op[ip];
         const arg = a[ip] | 0;
 
         switch (code) {
           case Op.Move: {
             const nxt = ptr + arg;
-            if (nxt < 0) throw new Error("Pointer moved left of tape");
+            if (nxt < 0) {
+              throw new Error("Pointer moved left of tape");
+            }
             ensureCapacity(nxt);
             ptr = nxt;
             ip += 1;
             break;
           }
           case Op.Add: {
-            mem[ptr] = (mem[ptr]! + arg) & BYTE_MASK;
+            mem[ptr] = (mem[ptr] + arg) & BYTE_MASK;
             ip += 1;
             break;
           }
@@ -322,13 +332,15 @@ export class Interpreter {
             break;
           }
           case Op.MulAdd: {
-            const v = mem[ptr]!;
+            const v = mem[ptr];
             if (v !== 0) {
               const dest = ptr + arg;
-              if (dest < 0) throw new Error("Pointer moved left of tape");
+              if (dest < 0) {
+                throw new Error("Pointer moved left of tape");
+              }
               ensureCapacity(dest);
               const factor = b[ip] | 0;
-              mem[dest] = (mem[dest]! + v * factor) & BYTE_MASK;
+              mem[dest] = (mem[dest] + v * factor) & BYTE_MASK;
             }
             ip += 1;
             break;
@@ -343,21 +355,23 @@ export class Interpreter {
           }
           case Op.ScanL: {
             while (mem[ptr] !== 0) {
-              if (ptr === 0) throw new Error("Pointer moved left of tape");
+              if (ptr === 0) {
+                throw new Error("Pointer moved left of tape");
+              }
               ptr -= 1;
             }
             ip += 1;
             break;
           }
           case Op.Out: {
-            emitBurst(mem[ptr]!, arg >>> 0);
+            emitBurst(mem[ptr], arg >>> 0);
             ip += 1;
             break;
           }
           case Op.In: {
             const count = arg >>> 0;
             for (let k = 0; k < count; k++) {
-              mem[ptr] = inputIndex < input.length ? input[inputIndex++]! : 0;
+              mem[ptr] = inputIndex < input.length ? input[inputIndex++] : 0;
             }
             ip += 1;
             break;

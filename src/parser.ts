@@ -1,5 +1,6 @@
-import { Lexer } from "./lexer.ts";
-import { Op, type BFChar, type Program, type Token } from "./types.ts";
+import type { Lexer } from "./lexer.ts";
+import type { BFChar, Program, Token } from "./types.ts";
+import { Op } from "./types.ts";
 
 interface Instruction {
   op: Op;
@@ -12,16 +13,8 @@ function wrapSignedByte(n: number): number {
   return mod <= 127 ? mod : mod - 256;
 }
 
-function isKnownZero(out: Instruction[]): boolean {
-  if (out.length === 0) return true;
-  const prev = out[out.length - 1]!;
-  return (
-    prev.op === Op.Clear || prev.op === Op.JmpB || prev.op === Op.ScanR || prev.op === Op.ScanL
-  );
-}
-
 export class Parser {
-  private flat: Instruction[] = [];
+  private flat: Array<Instruction> = [];
   private forwardStack: Array<{ index: number; loc: { line: number; column: number } }> = [];
 
   parse(lexer: Lexer): Program {
@@ -30,12 +23,14 @@ export class Parser {
 
     while (true) {
       const t = lexer.nextToken();
-      if (!t) break;
+      if (!t) {
+        break;
+      }
       this.emitFromToken(lexer, t);
     }
 
-    if (this.forwardStack.length > 0) {
-      const u = this.forwardStack[this.forwardStack.length - 1]!;
+    const u = this.forwardStack.at(-1);
+    if (u) {
       throw new Error(`Unmatched '[' at ${u.loc.line}:${u.loc.column}`);
     }
 
@@ -63,12 +58,16 @@ export class Parser {
       }
       case "+": {
         const n = 1 + this.countMore(lexer, "+");
-        if (n % 256 !== 0) this.flat.push({ op: Op.Add, a: n, b: 0 });
+        if (n % 256 !== 0) {
+          this.flat.push({ op: Op.Add, a: n, b: 0 });
+        }
         break;
       }
       case "-": {
         const n = 1 + this.countMore(lexer, "-");
-        if (n % 256 !== 0) this.flat.push({ op: Op.Add, a: -n, b: 0 });
+        if (n % 256 !== 0) {
+          this.flat.push({ op: Op.Add, a: -n, b: 0 });
+        }
         break;
       }
       case ".": {
@@ -86,30 +85,33 @@ export class Parser {
       }
       case "]": {
         const top = this.forwardStack.pop();
-        if (!top) throw new Error(`Unmatched ']' at ${token.loc.line}:${token.loc.column}`);
-        this.flat[top.index]!.a = this.flat.length;
+        if (!top) {
+          throw new Error(`Unmatched ']' at ${token.loc.line}:${token.loc.column}`);
+        }
+        const openInst = this.flat[top.index];
+        if (openInst) {
+          openInst.a = this.flat.length;
+        }
         this.flat.push({ op: Op.JmpB, a: top.index + 1, b: 0 });
         break;
       }
     }
   }
 
-  private optimize(input: Instruction[]): Instruction[] {
-    const out: Instruction[] = [];
-    const loopStack: number[] = [];
+  private optimize(input: Array<Instruction>): Array<Instruction> {
+    const out: Array<Instruction> = [];
+    const loopStack: Array<number> = [];
 
     for (let i = 0; i < input.length; i++) {
-      const ins = input[i]!;
+      const ins = input[i];
       if (ins.op === Op.JmpF) {
         const j = ins.a;
         const closer = input[j];
-        if (!closer || closer.op !== Op.JmpB) throw new Error("Invalid jump structure");
+        if (!closer || closer.op !== Op.JmpB) {
+          throw new Error("Invalid jump structure");
+        }
 
-        if (
-          isKnownZero(out) ||
-          this.tryScan(input, out, i, j) ||
-          this.tryMulLoop(input, out, i, j)
-        ) {
+        if (this.tryScan(input, out, i, j) || this.tryMulLoop(input, out, i, j)) {
           i = j;
           continue;
         }
@@ -121,8 +123,13 @@ export class Parser {
 
       if (ins.op === Op.JmpB) {
         const start = loopStack.pop();
-        if (start === undefined) throw new Error("Unbalanced loops during optimize");
-        out[start]!.a = out.length;
+        if (start === undefined) {
+          throw new Error("Unbalanced loops during optimize");
+        }
+        const openInst = out[start];
+        if (openInst) {
+          openInst.a = out.length;
+        }
         out.push({ op: Op.JmpB, a: start + 1, b: 0 });
         continue;
       }
@@ -130,12 +137,14 @@ export class Parser {
       this.pushMerged(out, ins);
     }
 
-    if (loopStack.length > 0) throw new Error("Unbalanced loops after optimize");
+    if (loopStack.length > 0) {
+      throw new Error("Unbalanced loops after optimize");
+    }
     return out;
   }
 
-  private pushMerged(out: Instruction[], inst: Instruction): void {
-    const prev = out.length > 0 ? out[out.length - 1] : undefined;
+  private pushMerged(out: Array<Instruction>, inst: Instruction): void {
+    const prev = out.at(-1);
     if (!prev) {
       out.push(inst);
       return;
@@ -143,15 +152,21 @@ export class Parser {
 
     if (inst.op === Op.Move && prev.op === Op.Move) {
       const net = prev.a + inst.a;
-      if (net === 0) out.pop();
-      else prev.a = net;
+      if (net === 0) {
+        out.pop();
+      } else {
+        prev.a = net;
+      }
       return;
     }
 
     if (inst.op === Op.Add && prev.op === Op.Add) {
       const net = wrapSignedByte(prev.a + inst.a);
-      if (net === 0) out.pop();
-      else prev.a = net;
+      if (net === 0) {
+        out.pop();
+      } else {
+        prev.a = net;
+      }
       return;
     }
 
@@ -189,20 +204,34 @@ export class Parser {
     out.push(inst);
   }
 
-  private tryScan(input: Instruction[], out: Instruction[], i: number, j: number): boolean {
-    if (j - i - 1 !== 1) return false;
-    const body = input[i + 1]!;
-    if (body.op !== Op.Move || Math.abs(body.a) !== 1) return false;
+  private tryScan(
+    input: Array<Instruction>,
+    out: Array<Instruction>,
+    i: number,
+    j: number,
+  ): boolean {
+    if (j - i - 1 !== 1) {
+      return false;
+    }
+    const body = input[i + 1];
+    if (!body || body.op !== Op.Move || Math.abs(body.a) !== 1) {
+      return false;
+    }
     out.push({ op: body.a === 1 ? Op.ScanR : Op.ScanL, a: 0, b: 0 });
     return true;
   }
 
-  private tryMulLoop(input: Instruction[], out: Instruction[], i: number, j: number): boolean {
+  private tryMulLoop(
+    input: Array<Instruction>,
+    out: Array<Instruction>,
+    i: number,
+    j: number,
+  ): boolean {
     let ptr = 0;
     const factors = new Map<number, number>();
 
     for (let k = i + 1; k < j; k++) {
-      const ins = input[k]!;
+      const ins = input[k];
       if (ins.op === Op.Move) {
         ptr += ins.a;
       } else if (ins.op === Op.Add) {
@@ -213,26 +242,30 @@ export class Parser {
     }
 
     const step = wrapSignedByte(factors.get(0) ?? 0);
-    if (ptr !== 0 || (step !== -1 && step !== 1)) return false;
+    if (ptr !== 0 || (step !== -1 && step !== 1)) {
+      return false;
+    }
 
     factors.delete(0);
     for (const [offset, factor] of factors) {
       const f = wrapSignedByte(factor * -step);
-      if (f !== 0) out.push({ op: Op.MulAdd, a: offset, b: f });
+      if (f !== 0) {
+        out.push({ op: Op.MulAdd, a: offset, b: f });
+      }
     }
 
     this.pushMerged(out, { op: Op.Clear, a: 0, b: 0 });
     return true;
   }
 
-  private assemble(insts: Instruction[]): Program {
+  private assemble(insts: Array<Instruction>): Program {
     const n = insts.length;
     const op = new Int32Array(n);
     const a = new Int32Array(n);
     const b = new Int32Array(n);
 
     for (let i = 0; i < n; i++) {
-      const ins = insts[i]!;
+      const ins = insts[i];
       op[i] = ins.op;
       a[i] = ins.a;
       b[i] = ins.b;
@@ -243,9 +276,9 @@ export class Parser {
 }
 
 export function disassemble({ op, a, b, length }: Program): string {
-  const lines: string[] = [];
+  const lines: Array<string> = [];
   for (let i = 0; i < length; i++) {
-    const code = op[i] as Op;
+    const code = op[i];
     const name = Op[code] ?? `Op(${code})`;
     if (code === Op.Clear || code === Op.ScanR || code === Op.ScanL) {
       lines.push(`${i}: ${name}`);

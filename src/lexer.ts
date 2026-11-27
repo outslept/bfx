@@ -1,7 +1,6 @@
 import type { BFChar, Token } from "./types.ts";
 
 const LANG = new Set<string>(["<", ">", "+", "-", ".", ",", "[", "]"]);
-
 const isBF = (c: string): c is BFChar => LANG.has(c);
 
 export class Lexer {
@@ -13,7 +12,9 @@ export class Lexer {
   constructor(private readonly src: string) {}
 
   peek(): Token | null {
-    if (this.peeked === null) this.peeked = this.nextTokenInternal();
+    if (this.peeked === null) {
+      this.peeked = this.nextTokenInternal();
+    }
     return this.peeked;
   }
 
@@ -29,20 +30,17 @@ export class Lexer {
   private nextTokenInternal(): Token | null {
     const { src } = this;
     const n = src.length;
-
     while (this.i < n) {
       const index = this.i++;
-      const ch = src[index]!;
+      const ch = src[index];
       const line = this.line;
       const column = this.col;
-
       if (ch === "\n") {
         this.line += 1;
         this.col = 1;
       } else {
         this.col += 1;
       }
-
       if (isBF(ch)) {
         return { ch, loc: { line, column, index } };
       }

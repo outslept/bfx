@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { readFileSync, statSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { parseArgs, styleText } from "node:util";
-import { Interpreter, Lexer, Op, Parser, disassemble, type RuntimeOptions } from "./index.ts";
+import { parseArgs, stripVTControlCharacters, styleText } from "node:util";
+import type { RuntimeOptions } from "./index.ts";
+import { Interpreter, Lexer, Op, Parser, disassemble } from "./index.ts";
 
 const VERSION = "1.0.0";
 const MAX_SOURCE_SIZE = 10 * 1024 * 1024; // 10 MB
@@ -26,7 +27,7 @@ const KNOWN_OPTIONS = [
 ] as const;
 
 const STRING_OPTIONS = new Set(["eval", "input", "max-steps", "max-tape-size", "tape-size"]);
-const BYTE_CHUNKS: readonly Buffer[] = Array.from({ length: 256 }, (_, i) => Buffer.from([i]));
+const BYTE_CHUNKS: ReadonlyArray<Buffer> = Array.from({ length: 256 }, (_, i) => Buffer.from([i]));
 
 interface StreamMode {
   rich: boolean;
@@ -50,6 +51,8 @@ interface CliOptions {
 }
 
 class CliError extends Error {
+  readonly kind = "CliError" as const;
+
   constructor(
     message: string,
     readonly exitCode: number,
@@ -60,13 +63,21 @@ class CliError extends Error {
   }
 }
 
+function isCliError(error: unknown): error is CliError {
+  return (
+    typeof error === "object" && error !== null && "kind" in error && error.kind === "CliError"
+  );
+}
+
 function resolveStreamMode(
   stream: NodeJS.WriteStream,
   noColorOpt: boolean,
   env: NodeJS.ProcessEnv = process.env,
 ): StreamMode {
   const rich = Boolean(stream.isTTY && env.TERM !== "dumb" && !env.VERCEL_ACCESSIBLE);
-  if (noColorOpt || env.NO_COLOR) return { rich, color: false };
+  if (noColorOpt || env.NO_COLOR) {
+    return { rich, color: false };
+  }
   if (env.FORCE_COLOR !== undefined) {
     return { rich, color: env.FORCE_COLOR !== "0" && env.FORCE_COLOR !== "" };
   }
@@ -74,17 +85,17 @@ function resolveStreamMode(
 }
 
 function sanitizeText(input: string): string {
-  return input.replace(
-    // Strip ANSI CSI/OSC sequences, C0/C1 controls, and zero-width / bidi format characters.
-    /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,
-    "",
-  );
+  return stripVTControlCharacters(input).replaceAll(/[\p{Cc}\p{Cf}]/gu, "");
 }
 
 function suggestOption(unknown: string): string | undefined {
-  if (!unknown.startsWith("-")) return undefined;
+  if (!unknown.startsWith("-")) {
+    return undefined;
+  }
   const norm = unknown.replace(/^-+/, "").toLowerCase();
-  if (!norm) return undefined;
+  if (!norm) {
+    return undefined;
+  }
   return KNOWN_OPTIONS.find((opt) => {
     const target = opt.slice(2);
     return target.startsWith(norm) || norm.startsWith(target);
@@ -156,7 +167,7 @@ function printStats(
 function printError(err: CliError, noColorOpt: boolean): void {
   const { rich, color } = resolveStreamMode(process.stderr, noColorOpt);
   const safeMessage = sanitizeText(err.message);
-  const lines: string[] = [];
+  const lines: Array<string> = [];
 
   if (rich) {
     const glyph = color ? styleText("red", "✗") : "✗";
@@ -193,7 +204,7 @@ function parsePositiveInt(raw: string, flagName: string): number {
   return value;
 }
 
-function parseCliArgs(args: string[]): CliOptions {
+function parseCliArgs(args: Array<string>): CliOptions {
   const parsed = parseArgs({
     args,
     options: {
@@ -231,18 +242,26 @@ function parseCliArgs(args: string[]): CliOptions {
   let missingValueOption: string | undefined;
 
   for (const token of parsed.tokens) {
-    if (token.kind !== "option") continue;
+    if (token.kind !== "option") {
+      continue;
+    }
 
     if (STRING_OPTIONS.has(token.name)) {
       if (token.value === undefined) {
         missingValueOption ??= token.rawName;
         continue;
       }
-      if (token.name === "eval") evalCode = token.value;
-      else if (token.name === "input") inputText = token.value;
-      else if (token.name === "max-steps") maxStepsRaw = token.value;
-      else if (token.name === "tape-size") tapeSizeRaw = token.value;
-      else if (token.name === "max-tape-size") maxTapeSizeRaw = token.value;
+      if (token.name === "eval") {
+        evalCode = token.value;
+      } else if (token.name === "input") {
+        inputText = token.value;
+      } else if (token.name === "max-steps") {
+        maxStepsRaw = token.value;
+      } else if (token.name === "tape-size") {
+        tapeSizeRaw = token.value;
+      } else if (token.name === "max-tape-size") {
+        maxTapeSizeRaw = token.value;
+      }
       continue;
     }
 
@@ -251,14 +270,23 @@ function parseCliArgs(args: string[]): CliOptions {
       continue;
     }
 
-    if (token.name === "help" && token.rawName !== "--no-help") help = true;
-    else if (token.name === "version" && token.rawName !== "--no-version") version = true;
-    else if (token.name === "no-color" && token.rawName === "--no-color") noColor = true;
-    else if (token.name === "no-grow" && token.rawName === "--no-grow") noGrow = true;
-    else if (token.name === "no-jit" && token.rawName === "--no-jit") noJit = true;
-    else if (token.name === "disasm" && token.rawName === "--disasm") disasm = true;
-    else if (token.name === "stats" && token.rawName === "--stats") stats = true;
-    else unknownOption ??= token.rawName;
+    if (token.name === "help" && token.rawName !== "--no-help") {
+      help = true;
+    } else if (token.name === "version" && token.rawName !== "--no-version") {
+      version = true;
+    } else if (token.name === "no-color" && token.rawName === "--no-color") {
+      noColor = true;
+    } else if (token.name === "no-grow" && token.rawName === "--no-grow") {
+      noGrow = true;
+    } else if (token.name === "no-jit" && token.rawName === "--no-jit") {
+      noJit = true;
+    } else if (token.name === "disasm" && token.rawName === "--disasm") {
+      disasm = true;
+    } else if (token.name === "stats" && token.rawName === "--stats") {
+      stats = true;
+    } else {
+      unknownOption ??= token.rawName;
+    }
   }
 
   const base: CliOptions = {
@@ -346,7 +374,7 @@ function parseCliArgs(args: string[]): CliOptions {
     maxSteps,
     tapeSize,
     maxTapeSize,
-    sourceFile: parsed.positionals[0]!,
+    sourceFile: parsed.positionals[0] ?? "",
   };
 }
 
@@ -414,7 +442,13 @@ function resolveProgramInput(
 }
 
 function formatRuntimeError(error: unknown, sourceLabel: string, sourceFile: string): CliError {
-  const raw = error instanceof Error ? error.message : String(error);
+  const raw =
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string"
+      ? error.message
+      : String(error);
   const syntaxMatch = /^Unmatched '(\[|\])' at (\d+):(\d+)$/.exec(raw);
   if (syntaxMatch) {
     const [, bracket, line, col] = syntaxMatch;
@@ -428,12 +462,14 @@ function formatRuntimeError(error: unknown, sourceLabel: string, sourceFile: str
 }
 
 function isBrokenPipe(error: unknown): boolean {
-  return error instanceof Error && (error as NodeJS.ErrnoException).code === "EPIPE";
+  return typeof error === "object" && error !== null && "code" in error && error.code === "EPIPE";
 }
 
-export function main(argv: string[] = process.argv.slice(2)): void {
+export function main(argv: Array<string> = process.argv.slice(2)): void {
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
-    if (err.code === "EPIPE") process.exit(EXIT_OK);
+    if (err.code === "EPIPE") {
+      process.exit(EXIT_OK);
+    }
     throw err;
   });
   process.on("SIGINT", () => process.exit(130));
@@ -466,7 +502,9 @@ export function main(argv: string[] = process.argv.slice(2)): void {
 
     if (parsed.disasm) {
       const out = disassemble(program);
-      if (out) process.stdout.write(`${out}\n`);
+      if (out) {
+        process.stdout.write(`${out}\n`);
+      }
       process.exit(EXIT_OK);
     }
 
@@ -478,7 +516,7 @@ export function main(argv: string[] = process.argv.slice(2)): void {
       maxTapeSize: parsed.maxTapeSize,
       tapeSize: parsed.tapeSize,
       onOutputByte: (byte: number) => {
-        process.stdout.write(BYTE_CHUNKS[byte & 0xff]!);
+        process.stdout.write(BYTE_CHUNKS[byte & 0xff]);
       },
       onOutputBurst: (byte: number, count: number) => {
         process.stdout.write(Buffer.alloc(count, byte));
@@ -497,8 +535,7 @@ export function main(argv: string[] = process.argv.slice(2)): void {
     if (isBrokenPipe(error)) {
       process.exit(EXIT_OK);
     }
-    const cliError =
-      error instanceof CliError ? error : formatRuntimeError(error, sourceLabel, sourceFile);
+    const cliError = isCliError(error) ? error : formatRuntimeError(error, sourceLabel, sourceFile);
     printError(cliError, noColor);
     process.exit(cliError.exitCode);
   }
