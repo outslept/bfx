@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { readFileSync, statSync } from "node:fs";
+import { performance } from "node:perf_hooks";
 import { parseArgs, styleText } from "node:util";
 import { Interpreter, Lexer, Op, Parser, disassemble, type RuntimeOptions } from "./index.ts";
 
 const VERSION = "1.0.0";
 const MAX_SOURCE_SIZE = 10 * 1024 * 1024; // 10 MB
-
 const EXIT_OK = 0;
 const EXIT_ERROR = 1;
 const EXIT_USAGE = 2;
@@ -19,6 +19,7 @@ const KNOWN_OPTIONS = [
   "--max-tape-size",
   "--no-color",
   "--no-grow",
+  "--stats",
   "--tape-size",
   "--version",
 ] as const;
@@ -36,6 +37,7 @@ interface CliOptions {
   version: boolean;
   noColor: boolean;
   disasm: boolean;
+  stats: boolean;
   noGrow: boolean;
   evalCode: string | undefined;
   inputText: string | undefined;
@@ -107,6 +109,7 @@ ${heading("Options:")}
   ${bold("-e, --eval")} <code>        Execute inline Brainfuck source code
   ${bold("-i, --input")} <text>       Provide input bytes for ',' instructions
   ${bold("--disasm")}                 Print optimized bytecode and exit
+  ${bold("--stats")}                  Print execution metrics to stderr on completion
   ${bold("--max-steps")} <n>          Abort execution after <n> VM instructions
   ${bold("--tape-size")} <n>          Initial tape size in cells (default: 65536)
   ${bold("--max-tape-size")} <n>      Hard upper limit on tape size in cells
@@ -119,8 +122,8 @@ ${heading("Examples:")}
   Execute a Brainfuck file
     ${cmd("bfx hello.bf")}
 
-  Execute a file with inline input
-    ${cmd("bfx hello.b -i h")}
+  Execute a file with inline input and stats
+    ${cmd("bfx hello.b -i h --stats")}
 
   Execute inline code
     ${cmd('bfx -e "+++++[>++++++++<-]>+."')}
@@ -132,6 +135,19 @@ ${heading("Notes:")}
   Source input is UTF-8 text up to 10 MB. Program output is written as raw bytes to stdout.
 `;
   process.stdout.write(help);
+}
+
+function printStats(
+  instructions: number,
+  steps: number,
+  cellsUsed: number,
+  elapsedMs: number,
+  noColorOpt: boolean,
+): void {
+  const { rich, color } = resolveStreamMode(process.stderr, noColorOpt);
+  const line = `[stats] instructions: ${instructions} | steps: ${steps} | cells: ${cellsUsed} | time: ${elapsedMs.toFixed(2)}ms`;
+  const formatted = rich && color ? styleText("dim", line) : line;
+  process.stderr.write(`${formatted}\n`);
 }
 
 function printError(err: CliError, noColorOpt: boolean): void {
@@ -186,6 +202,7 @@ function parseCliArgs(args: string[]): CliOptions {
       "max-tape-size": { type: "string" },
       "no-color": { type: "boolean" },
       "no-grow": { type: "boolean" },
+      stats: { type: "boolean" },
       "tape-size": { type: "string" },
       version: { type: "boolean", short: "v" },
     },
@@ -198,6 +215,7 @@ function parseCliArgs(args: string[]): CliOptions {
   let version = false;
   let noColor = false;
   let disasm = false;
+  let stats = false;
   let noGrow = false;
   let evalCode: string | undefined;
   let inputText: string | undefined;
@@ -233,6 +251,7 @@ function parseCliArgs(args: string[]): CliOptions {
     else if (token.name === "no-color" && token.rawName === "--no-color") noColor = true;
     else if (token.name === "no-grow" && token.rawName === "--no-grow") noGrow = true;
     else if (token.name === "disasm" && token.rawName === "--disasm") disasm = true;
+    else if (token.name === "stats" && token.rawName === "--stats") stats = true;
     else unknownOption ??= token.rawName;
   }
 
@@ -241,6 +260,7 @@ function parseCliArgs(args: string[]): CliOptions {
     version: false,
     noColor,
     disasm,
+    stats,
     noGrow,
     evalCode,
     inputText,
@@ -457,7 +477,20 @@ export function main(argv: string[] = process.argv.slice(2)): void {
       },
     };
 
-    new Interpreter(program, runtimeOptions).run();
+    const interpreter = new Interpreter(program, runtimeOptions);
+    const startTime = parsed.stats ? performance.now() : 0;
+    interpreter.run();
+
+    if (parsed.stats) {
+      const elapsedMs = performance.now() - startTime;
+      printStats(
+        program.length,
+        interpreter.steps,
+        interpreter.cellsUsed,
+        elapsedMs,
+        noColor,
+      );
+    }
   } catch (error) {
     if (isBrokenPipe(error)) {
       process.exit(EXIT_OK);

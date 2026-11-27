@@ -12,6 +12,17 @@ function wrapSignedByte(n: number): number {
   return mod <= 127 ? mod : mod - 256;
 }
 
+function isKnownZero(out: Instruction[]): boolean {
+  if (out.length === 0) return true;
+  const prev = out[out.length - 1]!;
+  return (
+    prev.op === Op.Clear ||
+    prev.op === Op.JmpB ||
+    prev.op === Op.ScanR ||
+    prev.op === Op.ScanL
+  );
+}
+
 export class Parser {
   private flat: Instruction[] = [];
   private forwardStack: Array<{ index: number; loc: { line: number; column: number } }> = [];
@@ -92,13 +103,12 @@ export class Parser {
 
     for (let i = 0; i < input.length; i++) {
       const ins = input[i]!;
-
       if (ins.op === Op.JmpF) {
         const j = ins.a;
         const closer = input[j];
         if (!closer || closer.op !== Op.JmpB) throw new Error("Invalid jump structure");
 
-        if (this.tryScan(input, out, i, j) || this.tryMulLoop(input, out, i, j)) {
+        if (isKnownZero(out) || this.tryScan(input, out, i, j) || this.tryMulLoop(input, out, i, j)) {
           i = j;
           continue;
         }
@@ -165,7 +175,13 @@ export class Parser {
     }
 
     if (inst.op === Op.Add && prev.op === Op.Set) {
-      prev.a = wrapSignedByte(prev.a + inst.a);
+      const net = wrapSignedByte(prev.a + inst.a);
+      if (net === 0) {
+        prev.op = Op.Clear;
+        prev.a = 0;
+      } else {
+        prev.a = net;
+      }
       return;
     }
 
@@ -176,7 +192,6 @@ export class Parser {
     if (j - i - 1 !== 1) return false;
     const body = input[i + 1]!;
     if (body.op !== Op.Move || Math.abs(body.a) !== 1) return false;
-
     out.push({ op: body.a === 1 ? Op.ScanR : Op.ScanL, a: 0, b: 0 });
     return true;
   }
@@ -184,6 +199,7 @@ export class Parser {
   private tryMulLoop(input: Instruction[], out: Instruction[], i: number, j: number): boolean {
     let ptr = 0;
     const factors = new Map<number, number>();
+
     for (let k = i + 1; k < j; k++) {
       const ins = input[k]!;
       if (ins.op === Op.Move) {
@@ -194,13 +210,16 @@ export class Parser {
         return false;
       }
     }
+
     const step = wrapSignedByte(factors.get(0) ?? 0);
     if (ptr !== 0 || (step !== -1 && step !== 1)) return false;
+
     factors.delete(0);
     for (const [offset, factor] of factors) {
       const f = wrapSignedByte(factor * -step);
       if (f !== 0) out.push({ op: Op.MulAdd, a: offset, b: f });
     }
+
     this.pushMerged(out, { op: Op.Clear, a: 0, b: 0 });
     return true;
   }
