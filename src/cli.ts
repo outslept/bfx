@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, statSync } from "node:fs";
 import { parseArgs, styleText } from "node:util";
-import { Interpreter, Lexer, Parser } from "./index.ts";
+import { Interpreter, Lexer, Op, Parser, disassemble } from "./index.ts";
 
 const VERSION = "1.0.0";
 const MAX_SOURCE_SIZE = 10 * 1024 * 1024; // 10 MB
@@ -10,7 +10,7 @@ const EXIT_OK = 0;
 const EXIT_ERROR = 1;
 const EXIT_USAGE = 2;
 
-const KNOWN_OPTIONS = ["--help", "--no-color", "--version"] as const;
+const KNOWN_OPTIONS = ["--disasm", "--help", "--no-color", "--version"] as const;
 
 const BYTE_CHUNKS: readonly Buffer[] = Array.from({ length: 256 }, (_, i) => Buffer.from([i]));
 
@@ -76,6 +76,7 @@ ${heading("Arguments:")}
   <file>           Path to a Brainfuck source file, or - for stdin
 
 ${heading("Options:")}
+  ${bold("--disasm")}         Print optimized bytecode and exit
   ${bold("-h, --help")}       Show help for the command
   ${bold("--no-color")}       Disable color output
   ${bold("-v, --version")}    Print the CLI version
@@ -83,6 +84,9 @@ ${heading("Options:")}
 ${heading("Examples:")}
   Execute a Brainfuck file
     ${cmd("bfx hello.bf")}
+
+  Execute a file with piped input
+    ${cmd("echo h | bfx hello.bf")}
 
   Execute a program from stdin
     ${cmd("bfx -")}
@@ -123,11 +127,13 @@ function parseCliArgs(args: string[]): {
   help: boolean;
   version: boolean;
   noColor: boolean;
+  disasm: boolean;
   sourceFile: string;
 } {
   const parsed = parseArgs({
     args,
     options: {
+      disasm: { type: "boolean" },
       help: { type: "boolean", short: "h" },
       "no-color": { type: "boolean" },
       version: { type: "boolean", short: "v" },
@@ -140,6 +146,7 @@ function parseCliArgs(args: string[]): {
   let help = false;
   let version = false;
   let noColor = false;
+  let disasm = false;
   let unknownOption: string | undefined;
 
   for (const token of parsed.tokens) {
@@ -147,9 +154,10 @@ function parseCliArgs(args: string[]): {
     if (token.name === "help") help = true;
     else if (token.name === "version") version = true;
     else if (token.name === "no-color") noColor = true;
+    else if (token.name === "disasm") disasm = true;
     else if (
       token.name.startsWith("no-") &&
-      (token.name === "no-help" || token.name === "no-version")
+      (token.name === "no-disasm" || token.name === "no-help" || token.name === "no-version")
     ) {
       unknownOption ??= token.rawName;
     } else if (typeof parsed.values[token.name] !== "boolean") {
@@ -160,7 +168,7 @@ function parseCliArgs(args: string[]): {
   }
 
   if (help || (parsed.positionals[0] === "help" && !unknownOption)) {
-    return { help: true, version: false, noColor, sourceFile: "" };
+    return { help: true, version: false, noColor, disasm, sourceFile: "" };
   }
 
   if (unknownOption) {
@@ -173,7 +181,7 @@ function parseCliArgs(args: string[]): {
   }
 
   if (version) {
-    return { help: false, version: true, noColor, sourceFile: "" };
+    return { help: false, version: true, noColor, disasm, sourceFile: "" };
   }
 
   if (parsed.positionals.length === 0) {
@@ -192,7 +200,7 @@ function parseCliArgs(args: string[]): {
     );
   }
 
-  return { help: false, version: false, noColor, sourceFile: parsed.positionals[0]! };
+  return { help: false, version: false, noColor, disasm, sourceFile: parsed.positionals[0]! };
 }
 
 function readSource(sourceFile: string): string {
@@ -234,6 +242,14 @@ function readSource(sourceFile: string): string {
   }
 
   return readFileSync(sourceFile, "utf8");
+}
+
+function readProgramInput(sourceFile: string, program: { op: Int32Array }): Uint8Array | undefined {
+  // Read stdin only if source came from a file, stdin is piped, and the program actually uses `,`
+  if (sourceFile === "-" || process.stdin.isTTY || !program.op.includes(Op.In)) {
+    return undefined;
+  }
+  return readFileSync(0);
 }
 
 function formatRuntimeError(error: unknown, sourceFile: string): CliError {
@@ -288,7 +304,14 @@ export function main(argv: string[] = process.argv.slice(2)): void {
     const sourceCode = readSource(sourceFile);
     const program = new Parser().parse(new Lexer(sourceCode));
 
+    if (parsed.disasm) {
+      const out = disassemble(program);
+      if (out) process.stdout.write(`${out}\n`);
+      process.exit(EXIT_OK);
+    }
+
     const interpreter = new Interpreter(program, {
+      input: readProgramInput(sourceFile, program),
       onOutputByte: (byte: number) => {
         process.stdout.write(BYTE_CHUNKS[byte & 0xff]!);
       },
